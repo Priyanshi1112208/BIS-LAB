@@ -1,0 +1,189 @@
+mport kagglehub
+
+# Download latest version
+path = kagglehub.dataset_download("crawford/gene-expression")
+
+print("Path to dataset files:", path)
+
+
+!pip -q install pandas numpy scikit-learn matplotlib seaborn
+
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from sklearn.feature_selection import SelectKBest, f_classif
+from sklearn.pipeline import Pipeline
+from sklearn.svm import SVC
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
+from sklearn.metrics import accuracy_score, confusion_matrix, classification_report
+
+# 1. Download dataset
+
+base = "https://raw.githubusercontent.com/dharsandip/Classification_of_Cancer_by_Gene_Expression_Dataset/main/"
+
+train = pd.read_csv(base + "data_set_ALL_AML_train.csv")
+test = pd.read_csv(base + "data_set_ALL_AML_independent.csv")
+labels = pd.read_csv(base + "actual.csv")
+
+print("Dataset downloaded successfully!")
+
+# 2. Clean gene expression data
+# Keep only actual patient measurement columns.
+# The first two columns are gene ID and gene description.
+
+def clean_data(df):
+    df = df.copy()
+    df = df.iloc[:, 2:]
+
+    # Remove columns named call, call.1, etc.
+    df = df.loc[:, ~df.columns.str.contains(
+        r"^call(\.\d+)?$", case=False
+    )]
+
+    return df
+
+train_values = clean_data(train)
+test_values = clean_data(test)
+
+# 3. Match gene IDs
+
+train_genes = train.iloc[:, 1].astype(str)
+test_genes = test.iloc[:, 1].astype(str)
+
+train_values.index = train_genes
+test_values.index = test_genes
+
+# Keep common genes
+common_genes = train_values.index.intersection(test_values.index)
+
+train_values = train_values.loc[common_genes]
+test_values = test_values.loc[common_genes]
+
+# Combine training and independent test samples
+X = pd.concat(
+    [train_values, test_values],
+    axis=1
+).T
+
+# Convert values to numeric
+X = X.apply(pd.to_numeric, errors="coerce")
+X = X.fillna(X.median())
+
+# 4. Prepare labels
+
+labels.columns = labels.columns.str.strip()
+
+print("\nLabel columns:", labels.columns.tolist())
+print(labels.head())
+
+# Original patient IDs and cancer labels
+labels["patient"] = pd.to_numeric(
+    labels["patient"], errors="coerce"
+)
+
+labels = labels.dropna(subset=["patient"])
+labels["patient"] = labels["patient"].astype(int)
+
+labels = labels.drop_duplicates("patient")
+labels = labels.set_index("patient")
+
+# Match sample IDs with patient labels
+sample_ids = pd.to_numeric(X.index, errors="coerce")
+
+valid = ~pd.isna(sample_ids)
+X = X.loc[valid]
+sample_ids = sample_ids[valid].astype(int)
+
+y = labels.loc[sample_ids, "cancer"].values
+
+print("\nDataset shape:", X.shape)
+print("Cancer classes:", np.unique(y))
+
+# 5. Split dataset
+
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y,
+    test_size=0.25,
+    random_state=42,
+    stratify=y
+)
+
+# 6. Feature selection and classification
+
+k = min(20, X_train.shape[1])
+
+models = {
+    "KNN": KNeighborsClassifier(n_neighbors=3),
+    "SVM": SVC(kernel="linear"),
+    "LDA": LinearDiscriminantAnalysis()
+}
+
+results = {}
+
+for name, model in models.items():
+
+    pipeline = Pipeline([
+        ("scaler", StandardScaler()),
+        ("feature_selection",
+         SelectKBest(score_func=f_classif, k=k)),
+        ("classifier", model)
+    ])
+
+    pipeline.fit(X_train, y_train)
+
+    predictions = pipeline.predict(X_test)
+
+    accuracy = accuracy_score(y_test, predictions) * 100
+
+    results[name] = accuracy
+
+    print("\n======================")
+    print("MODEL:", name)
+    print("Accuracy:", round(accuracy, 2), "%")
+    print("======================")
+
+    print(classification_report(
+        y_test, predictions,
+        zero_division=0
+    ))
+
+    # Confusion matrix
+    cm = confusion_matrix(y_test, predictions)
+
+    plt.figure(figsize=(5, 4))
+    sns.heatmap(cm, annot=True, fmt="d", cmap="Blues")
+    plt.title(name + " Confusion Matrix")
+    plt.xlabel("Predicted")
+    plt.ylabel("Actual")
+    plt.show()
+
+# 7. Compare accuracy
+
+plt.figure(figsize=(7, 5))
+
+plt.bar(
+    results.keys(),
+    results.values(),
+    color=["skyblue", "orange", "lightgreen"]
+)
+
+plt.title("Gene Expression Classification Accuracy")
+plt.xlabel("Machine Learning Algorithm")
+plt.ylabel("Accuracy (%)")
+plt.ylim(0, 100)
+plt.show()
+
+# 8. Best model
+
+best_model = max(results, key=results.get)
+
+print("\nFINAL RESULT")
+print("Best Model:", best_model)
+print("Best Accuracy:", round(results[best_model], 2), "%")
+
+print("\nGene Expression Classification Completed!")
